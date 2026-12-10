@@ -93,6 +93,13 @@ function doPost(e) {
     if (d.replaceExisting === true && Number(d.expectedExistingCount) !== existing.length) {
       return jsonResponse({status:"confirm_replace", existingCount:existing.length});
     }
+    var acts=JSON.parse(d.itemActionsJson||'[]');
+    if(acts.some(function(a){return a.type==='repeat';})){
+      var choices=repeatChoices_(d.inspectDate,String(d.machineId));
+      acts.forEach(function(a){if(a.type!=='repeat')return;var q=choices.find(function(q){return q.id===a.rootId&&q.item===Number(a.item);});if(!q)throw Error('원 요청이 변경되거나 완료되었습니다. 화면을 새로 확인해 주세요.');
+        a.rootDate=q.date;a.status=q.status;a.text=q.text+' · '+(q.weeks>1?q.weeks+'주 연속 확인':'재확인')+' (최초 '+q.date+')';a.photos={};});
+      d.itemActionsJson=JSON.stringify(acts);
+    }
     var mapped = saveItemActionPhotos_(d);
     var urls = mapped.urls;
     var mappedActions = mapped.actions;
@@ -133,6 +140,7 @@ function doPost(e) {
 function doGet(e) {
   try {
     var a = e && e.parameter ? String(e.parameter.action || "") : "";
+    if(a==="repeat_choices")return jsonResponse({choices:repeatChoices_(String(e.parameter.date),String(e.parameter.machine))});
     if (a === "get_items") return jsonResponse({status:"success", items:getItemSettings_()});
     if (a === "get_admin_settings") return jsonResponse({status:"success", settings:getAdminSettings_()});
     if (a === "health") return jsonResponse({status:"success", api:"MyMachine", version:"V3"});
@@ -381,3 +389,23 @@ function findSubmission_(s, id) {
   return null;
 }
 
+
+function repeatChoices_(date,machine) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!machine)return [];
+  var roots={},days={};
+  getDataSheet_().getDataRange().getValues().slice(1).forEach(function(r){
+    var day=r[0] instanceof Date?Utilities.formatDate(r[0],'Asia/Seoul','yyyy-MM-dd'):String(r[0]);
+    if(day>=date||String(r[2])!==machine)return;
+    var aa;try{aa=JSON.parse(r[23]||'[]');}catch(e){return;}
+    aa.forEach(function(a){var id='MM-'+day.replace(/-/g,'')+'-'+machine+'-'+('0'+a.item).slice(-2);
+      if(a.type==='repeat'){(days[a.rootId]||(days[a.rootId]={}))[day]=true;return;}
+      if(a.type!=='request')return;
+      var meta=engineerStore_(r[20]).requests[id]||{},photo=(a.photos||{}).reqBefore;
+      if(Array.isArray(photo))photo=photo[0];
+      if(id in roots){roots[id]=null;return;}
+      roots[id]=meta.status==='완료'?null:{id:id,item:Number(a.item),date:day,text:String(a.text||''),photo:String(photo&&photo.url||''),status:meta.status||'요청'};
+      (days[id]||(days[id]={}))[day]=true;
+    });
+  });
+  return Object.keys(roots).filter(function(k){return roots[k];}).map(function(k){var q=roots[k],t=Date.parse(date+'T00:00:00Z'),n=1;while(days[k][new Date(t-=604800000).toISOString().slice(0,10)])n++;q.weeks=n;return q;});
+}
